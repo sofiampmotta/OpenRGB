@@ -11,6 +11,7 @@
 \*---------------------------------------------------------*/
 
 #include "RGBController_Semico81.h"
+#include "LogManager.h"
 
 /**------------------------------------------------------------------*\
     @name Semico 81 Key Keyboard
@@ -68,7 +69,7 @@ RGBController_Semico81::RGBController_Semico81(Semico81Controller* controller_pt
     mode Direct;
     Direct.name             = "Direct";
     Direct.value            = 0xFF;
-    Direct.flags            = MODE_FLAG_HAS_PER_LED_COLOR;
+    Direct.flags            = MODE_FLAG_HAS_PER_LED_COLOR | MODE_FLAG_MANUAL_SAVE;
     Direct.color_mode       = MODE_COLORS_PER_LED;
     modes.push_back(Direct);
 
@@ -78,7 +79,8 @@ RGBController_Semico81::RGBController_Semico81(Semico81Controller* controller_pt
         mode new_mode;
         new_mode.name       = preset.name;
         new_mode.value      = preset.mode_id;
-        new_mode.flags      = MODE_FLAG_HAS_BRIGHTNESS;
+        new_mode.flags      = MODE_FLAG_HAS_BRIGHTNESS
+                            | MODE_FLAG_REQUIRES_ENTIRE_DEVICE;
 
         new_mode.brightness_min = 1;
         new_mode.brightness_max = 5;
@@ -128,13 +130,12 @@ void RGBController_Semico81::SetupZones()
     kb_zone.leds_min      = SEMICO_81_NUM_KEYS;
     kb_zone.leds_max      = SEMICO_81_NUM_KEYS;
     kb_zone.leds_count    = SEMICO_81_NUM_KEYS;
-    kb_zone.matrix_map    = new matrix_map_type;
-    kb_zone.matrix_map->height = 6;
-    kb_zone.matrix_map->width  = 16;
+    // Set matrix map dimensions
+    kb_zone.matrix_map.height = 6;
+    kb_zone.matrix_map.width  = 16;
 
-    // Allocate matrix map array initialized to unsigned -1
-    kb_zone.matrix_map->map = new unsigned int[6 * 16];
-    memset(kb_zone.matrix_map->map, 0xFF, sizeof(unsigned int) * 6 * 16);
+    // Resize map vector and initialize unused slots with 0xFFFFFFFF ((unsigned int)-1)
+    kb_zone.matrix_map.map.resize(6 * 16, 0xFFFFFFFF);
 
     zones.push_back(kb_zone);
 
@@ -153,7 +154,7 @@ void RGBController_Semico81::SetupZones()
     {
         for(unsigned int c = 0; c < 16 && led_idx < SEMICO_81_NUM_KEYS; c++)
         {
-            zones[0].matrix_map->map[r * 16 + c] = led_idx++;
+            zones[0].matrix_map.map[r * 16 + c] = led_idx++;
         }
     }
 
@@ -167,14 +168,30 @@ void RGBController_Semico81::DeviceUpdateLEDs()
         return;
     }
 
-    std::vector<uint8_t> rgb_buffer;
-    rgb_buffer.reserve(colors.size() * 3);
+    if(colors.size() != SEMICO_81_NUM_KEYS)
+    {
+        LOG_ERROR("[Semico81] Invalid color count: expected %d LEDs, received %zu",
+                  SEMICO_81_NUM_KEYS,
+                  colors.size());
+        return;
+    }
 
-    for(size_t i = 0; i < colors.size(); i++)
+    std::vector<uint8_t> rgb_buffer;
+    rgb_buffer.reserve(SEMICO_81_NUM_KEYS * 3);
+
+    for(size_t i = 0; i < SEMICO_81_NUM_KEYS; i++)
     {
         rgb_buffer.push_back(RGBGetRValue(colors[i]));
         rgb_buffer.push_back(RGBGetGValue(colors[i]));
         rgb_buffer.push_back(RGBGetBValue(colors[i]));
+    }
+
+    if(rgb_buffer.size() != SEMICO_81_NUM_KEYS * 3)
+    {
+        LOG_ERROR("[Semico81] Invalid RGB frame size after color conversion: expected %d bytes, received %zu",
+                  SEMICO_81_NUM_KEYS * 3,
+                  rgb_buffer.size());
+        return;
     }
 
     controller->SetDirectFrame(rgb_buffer);
@@ -201,13 +218,13 @@ uint8_t RGBController_Semico81::GetColorIndex(const std::vector<RGBColor>& mode_
     uint8_t g = RGBGetGValue(mode_colors[0]);
     uint8_t b = RGBGetBValue(mode_colors[0]);
 
-    // Match palette index swatches: 0x00 Red, 0x01 Green, 0x02 Blue, 0x03 Yellow, 0x04 Magenta, 0x05 Cyan, 0x06 White
+    // Match the device palette: 0x00 Red, 0x01 Green, 0x02 Blue, 0x03 Yellow, 0x04 Cyan, 0x05 Magenta, 0x06 White.
     if(r > 200 && g < 50  && b < 50)  return 0x00; // Red
     if(r < 50  && g > 200 && b < 50)  return 0x01; // Green
     if(r < 50  && g < 50  && b > 200) return 0x02; // Blue
     if(r > 200 && g > 200 && b < 50)  return 0x03; // Yellow
-    if(r > 200 && g < 50  && b > 200) return 0x04; // Magenta
-    if(r < 50  && g > 200 && b > 200) return 0x05; // Cyan
+    if(r < 50  && g > 200 && b > 200) return 0x04; // Cyan
+    if(r > 200 && g < 50  && b > 200) return 0x05; // Magenta
     if(r > 200 && g > 200 && b > 200) return 0x06; // White
 
     return 0x07; // Rainbow / Multi-color fallback
@@ -232,7 +249,7 @@ void RGBController_Semico81::DeviceUpdateMode()
             color_idx = GetColorIndex(modes[active_mode].colors);
         }
 
-        controller->SetHardwarePreset(mode_id, brightness, speed, 0x00, color_idx);
+        controller->SetHardwarePreset(mode_id, brightness, speed, 0x01, color_idx);
     }
 }
 
@@ -240,6 +257,8 @@ void RGBController_Semico81::DeviceSaveMode()
 {
     if(modes[active_mode].name == "Direct")
     {
+        controller->EnterDirectMode();
+        DeviceUpdateLEDs();
         controller->SaveToFlash();
     }
     // Note: Hardware presets save state directly to EEPROM when sent

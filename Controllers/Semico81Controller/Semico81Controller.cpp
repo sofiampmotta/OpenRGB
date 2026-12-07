@@ -11,6 +11,7 @@
 \*---------------------------------------------------------*/
 
 #include "Semico81Controller.h"
+#include "LogManager.h"
 #include "StringUtils.h"
 #include <cstring>
 
@@ -98,7 +99,49 @@ void Semico81Controller::WritePacket(const uint8_t* payload_64)
     std::lock_guard<std::mutex> lock(hid_mutex);
     if(dev)
     {
-        hid_write(dev, packet, SEMICO_81_PACKET_SIZE);
+        const int bytes_written = hid_write(dev, packet, SEMICO_81_PACKET_SIZE);
+        if(bytes_written == SEMICO_81_PACKET_SIZE)
+        {
+            if(payload_64[4] == SEMICO_81_CMD_PRESET
+            || payload_64[4] == SEMICO_81_CMD_SAVE_FLASH
+            || payload_64[4] == SEMICO_81_CMD_DIRECT_MODE)
+            {
+                LOG_DEBUG("[Semico81] HID write completed for command 0x%02X",
+                          payload_64[4]);
+            }
+            return;
+        }
+
+#ifdef __linux__
+        if(bytes_written < 0)
+        {
+            LOG_DEBUG("[Semico81] 65-byte HID write failed (command 0x%02X): %ls; trying raw 64-byte payload",
+                      payload_64[4],
+                      hid_error(dev));
+
+            const int raw_bytes_written = hid_write(dev, payload_64, SEMICO_81_PAYLOAD_SIZE);
+            if(raw_bytes_written == SEMICO_81_PAYLOAD_SIZE)
+            {
+                LOG_DEBUG("[Semico81] Raw 64-byte HID write succeeded (command 0x%02X)", payload_64[4]);
+                return;
+            }
+
+            LOG_ERROR("[Semico81] Raw 64-byte HID write failed or was short for command 0x%02X "
+                      "(wrote %d of %d bytes): %ls",
+                      payload_64[4],
+                      raw_bytes_written,
+                      SEMICO_81_PAYLOAD_SIZE,
+                      hid_error(dev));
+            return;
+        }
+#endif
+
+        LOG_ERROR("[Semico81] 65-byte HID write failed or was short for command 0x%02X "
+                  "(wrote %d of %d bytes): %ls",
+                  payload_64[4],
+                  bytes_written,
+                  SEMICO_81_PACKET_SIZE,
+                  hid_error(dev));
     }
 }
 
@@ -139,8 +182,11 @@ void Semico81Controller::EnterDirectMode()
 
 void Semico81Controller::SetDirectFrame(const std::vector<uint8_t>& rgb_data)
 {
-    if(rgb_data.size() < SEMICO_81_NUM_KEYS * 3)
+    if(rgb_data.size() != SEMICO_81_NUM_KEYS * 3)
     {
+        LOG_ERROR("[Semico81] Invalid direct frame size: expected %d bytes, received %zu",
+                  SEMICO_81_NUM_KEYS * 3,
+                  rgb_data.size());
         return;
     }
 
@@ -193,6 +239,9 @@ void Semico81Controller::SaveToFlash()
         SEMICO_81_HDR_0, SEMICO_81_HDR_1, SEMICO_81_HDR_2, SEMICO_81_HDR_3,
         SEMICO_81_CMD_SAVE_FLASH
     };
+
+    LOG_DEBUG("[Semico81] Saving current direct frame to flash");
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
     WritePacket(payload);
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
 }

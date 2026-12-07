@@ -42,4 +42,4 @@ DetectedControllers DetectSemico81Controllers(hid_device_info* info, const std::
     return detected_controllers;
 }
 
-REGISTER_HID_DETECTOR_IP("Semico 81 Key Keyboard", DetectSemico81Controllers, SEMICO_VID, SEMICO_81_PID, 1, 0xFF02);
+REGISTER_HID_DETECTOR_IP("Semico 81 Key Keyboard", DetectSemico81Controllers, SEMICO_VID, SEMICO_81_PID, 0, 0xFF02);
